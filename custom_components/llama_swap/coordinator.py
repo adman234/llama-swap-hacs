@@ -133,6 +133,10 @@ class LlamaSwapCoordinator(DataUpdateCoordinator[LlamaSwapData]):
         self._has_version = True
         self._has_profiles = True
         self._has_performance = True
+        # Server clock (unix ms) to ask /api/performance for samples after.
+        # Taken from the server's own "now", so clock skew does not matter.
+        self._perf_after: int | None = None
+        self._perf_lookback_ms = max(60, scan_interval * 3) * 1000
 
     async def _async_update_data(self) -> LlamaSwapData:
         """Fetch the current server state."""
@@ -185,18 +189,25 @@ class LlamaSwapCoordinator(DataUpdateCoordinator[LlamaSwapData]):
 
         if self._has_performance:
             try:
-                payload = await self.client.async_get_performance()
+                payload = await self.client.async_get_performance(self._perf_after)
             except LlamaSwapNotFoundError:
                 self._has_performance = False
             except LlamaSwapError as err:
                 _LOGGER.debug("Could not read performance stats: %s", err)
             else:
                 data.performance_enabled = bool(payload.get("enabled"))
-                sys_stats = payload.get("sys_stats")
-                if isinstance(sys_stats, list) and sys_stats:
-                    last = sys_stats[-1]
-                    data.sys_stats = last if isinstance(last, dict) else {}
-                data.gpu_stats = _latest_gpu_stats(payload.get("gpu_stats"))
+                if isinstance(payload.get("series"), list):
+                    # v278 and later: devices plus per-metric time series.
+                    data.sys_stats, data.gpu_stats = _stats_from_series(payload)
+                    now = payload.get("now")
+                    if isinstance(now, int) and not isinstance(now, bool):
+                        self._perf_after = now - self._perf_lookback_ms
+                else:
+                    sys_stats = payload.get("sys_stats")
+                    if isinstance(sys_stats, list) and sys_stats:
+                        last = sys_stats[-1]
+                        data.sys_stats = last if isinstance(last, dict) else {}
+                    data.gpu_stats = _latest_gpu_stats(payload.get("gpu_stats"))
 
         return data
 
@@ -324,6 +335,109 @@ def _latest_gpu_stats(raw: Any) -> list[dict[str, Any]]:
         # Samples arrive oldest first, so the last write per ID is the newest.
         latest[gpu_id] = sample
     return [latest[key] for key in sorted(latest)]
+
+
+_MIB = 1024 * 1024
+
+# (legacy field, v278 metric, divisor) for the system device.
+_SYS_METRICS: tuple[tuple[str, str, float], ...] = (
+    ("load_avg_1", "load.1m", 1),
+    ("load_avg_5", "load.5m", 1),
+    ("load_avg_15", "load.15m", 1),
+    ("mem_total_mb", "mem.total", _MIB),
+    ("mem_used_mb", "mem.used", _MIB),
+    ("swap_used_mb", "swap.used", _MIB),
+)
+
+# (legacy field, v278 metric, divisor) for each GPU device.
+_GPU_METRICS: tuple[tuple[str, str, float], ...] = (
+    ("gpu_util_pct", "gpu.util", 1),
+    ("temp_c", "gpu.temp", 1),
+    ("power_draw_w", "gpu.power", 1),
+    ("fan_speed_pct", "gpu.fan", 1),
+    ("mem_used_mb", "gpu.mem.used", _MIB),
+    ("mem_total_mb", "gpu.mem.total", _MIB),
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _stats_from_series(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Turn a v278+ /api/performance payload into the legacy sample shapes.
+
+    The sensors were written against the old flat samples (sys_stats and
+    gpu_stats), so the newest value of each series is mapped back onto those
+    field names. Bytes become MiB, as the old API reported them.
+    """
+    devices: dict[str, dict[str, Any]] = {}
+    for device in payload.get("devices") or []:
+        if isinstance(device, dict) and isinstance(device.get("id"), str):
+            devices[device["id"]] = device
+
+    latest: dict[tuple[str, str], float] = {}
+    for line in payload.get("series") or []:
+        if not isinstance(line, dict):
+            continue
+        device_id, metric, values = (
+            line.get("device"),
+            line.get("metric"),
+            line.get("v"),
+        )
+        if not isinstance(device_id, str) or not isinstance(metric, str):
+            continue
+        if not isinstance(values, list) or not values or not _is_number(values[-1]):
+            continue
+        latest[(device_id, metric)] = float(values[-1])
+
+    sys_stats: dict[str, Any] = {}
+    for field_name, metric, divisor in _SYS_METRICS:
+        value = latest.get(("system", metric))
+        if value is not None:
+            sys_stats[field_name] = value / divisor
+    cores = sorted(
+        (device.get("index", 0), latest[(device_id, "cpu.util")])
+        for device_id, device in devices.items()
+        if device.get("kind") == "cpu" and (device_id, "cpu.util") in latest
+    )
+    if cores:
+        sys_stats["cpu_util_per_core"] = [value for _, value in cores]
+
+    gpu_stats: list[dict[str, Any]] = []
+    used_ids: set[int] = set()
+    gpu_devices = sorted(
+        (device for device in devices.values() if device.get("kind") == "gpu"),
+        key=lambda device: (device.get("index", 0), device["id"]),
+    )
+    for device in gpu_devices:
+        stat: dict[str, Any] = {}
+        for field_name, metric, divisor in _GPU_METRICS:
+            value = latest.get((device["id"], metric))
+            if value is not None:
+                stat[field_name] = value / divisor
+        if not stat:
+            # Idle pause (v278): no recent GPU readings while no model runs.
+            continue
+        total = stat.get("mem_total_mb")
+        if "mem_used_mb" in stat and total:
+            stat["mem_util_pct"] = round(stat["mem_used_mb"] / total * 100, 1)
+        # Entity unique IDs are keyed on the numeric GPU id. Mixed rigs can
+        # report the same index from two monitors, so take the next free one.
+        gpu_id = device.get("index")
+        if not isinstance(gpu_id, int) or isinstance(gpu_id, bool) or gpu_id < 0:
+            gpu_id = 0
+        while gpu_id in used_ids:
+            gpu_id += 1
+        used_ids.add(gpu_id)
+        stat["id"] = gpu_id
+        stat["name"] = device.get("name")
+        stat["device"] = device["id"]
+        gpu_stats.append(stat)
+    gpu_stats.sort(key=lambda stat: stat["id"])
+    return sys_stats, gpu_stats
 
 
 def _llamaswap_meta(record: dict[str, Any]) -> dict[str, Any]:
