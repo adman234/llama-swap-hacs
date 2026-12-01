@@ -149,9 +149,19 @@ class LlamaSwapClient:
         payload = await self._request("GET", "/api/version")
         return payload if isinstance(payload, dict) else {}
 
-    async def async_get_performance(self) -> dict[str, Any]:
-        """Return buffered system and GPU stats."""
-        payload = await self._request("GET", "/api/performance")
+    async def async_get_performance(
+        self, after_ms: int | None = None
+    ) -> dict[str, Any]:
+        """Return buffered system and GPU stats.
+
+        Since v278 the response carries up to an hour of history, so callers
+        pass ``after_ms`` (unix milliseconds) to get only recent samples.
+        Older servers ignore the parameter.
+        """
+        path = "/api/performance"
+        if after_ms is not None:
+            path = f"{path}?after={after_ms}"
+        payload = await self._request("GET", path)
         return payload if isinstance(payload, dict) else {}
 
     async def async_get_profiles(self) -> dict[str, Any]:
