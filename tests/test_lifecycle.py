@@ -154,7 +154,10 @@ async def test_stale_device_removed_on_reload(
 
     device_registry = dr.async_get(hass)
     gone = (DOMAIN, f"{config_entry.entry_id}_model_gemma3-vision")
-    assert device_registry.async_get_device(identifiers={gone}) is not None
+    assert (
+        device_registry.async_get_device_by_identifier(gone, config_entry.entry_id)
+        is not None
+    )
 
     models_payload["data"] = [
         record for record in models_payload["data"] if record["id"] != "gemma3-vision"
@@ -165,10 +168,13 @@ async def test_stale_device_removed_on_reload(
     await hass.config_entries.async_reload(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert device_registry.async_get_device(identifiers={gone}) is None
+    assert (
+        device_registry.async_get_device_by_identifier(gone, config_entry.entry_id)
+        is None
+    )
     # The models that remain keep their devices.
-    assert device_registry.async_get_device(
-        identifiers={(DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder")}
+    assert device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder"), config_entry.entry_id
     )
 
 
@@ -179,8 +185,8 @@ async def test_device_removal_permission(
     await setup_integration(hass, config_entry)
     device_registry = dr.async_get(hass)
 
-    live = device_registry.async_get_device(
-        identifiers={(DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder")}
+    live = device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder"), config_entry.entry_id
     )
     assert live is not None
     assert not await async_remove_config_entry_device(hass, config_entry, live)

@@ -91,8 +91,8 @@ async def test_model_entities(
     assert hass.states.get("sensor.auto_state").state == "ready"
 
     device_registry = dr.async_get(hass)
-    device = device_registry.async_get_device(
-        identifiers={(DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder")}
+    device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{config_entry.entry_id}_model_qwen3-coder"), config_entry.entry_id
     )
     assert device is not None
     assert device.name == "Qwen3 Coder 30B"
@@ -123,8 +123,8 @@ async def test_performance_sensors(
     assert hass.states.get("sensor.nvidia_geforce_rtx_4090_power_draw").state == "310.5"
 
     device_registry = dr.async_get(hass)
-    assert device_registry.async_get_device(
-        identifiers={(DOMAIN, f"{config_entry.entry_id}_gpu_0")}
+    assert device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{config_entry.entry_id}_gpu_0"), config_entry.entry_id
     )
 
 

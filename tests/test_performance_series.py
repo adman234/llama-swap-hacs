@@ -100,8 +100,8 @@ async def test_series_format_sensors(
     assert float(vram.state) == pytest.approx(80.0)
 
     device_registry = dr.async_get(hass)
-    assert device_registry.async_get_device(
-        identifiers={(DOMAIN, f"{config_entry.entry_id}_gpu_0")}
+    assert device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{config_entry.entry_id}_gpu_0"), config_entry.entry_id
     )
 
 
