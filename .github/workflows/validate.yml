@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       # Install with the constraints of the pinned Home Assistant release, so its
       # unpinned dependencies (habluetooth and friends) match what that release ships
       # instead of whatever is newest on PyPI.
