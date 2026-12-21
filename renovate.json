@@ -3,5 +3,17 @@
   "extends": [
     "local>adman234/renovate-config",
     "local>adman234/renovate-config:automerge"
+  ],
+  "packageRules": [
+    {
+      "description": "Home Assistant runs on Python 3.14; test on the same version. Raise this when Home Assistant moves",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "allowedVersions": "<3.15"
+    }
   ]
 }

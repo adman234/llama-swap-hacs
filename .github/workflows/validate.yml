@@ -52,14 +52,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.15"
-      # Install with the constraints of the pinned Home Assistant release, so its
-      # unpinned dependencies (habluetooth and friends) match what that release ships
-      # instead of whatever is newest on PyPI.
+          python-version: "3.14"
+      # requirements-test.txt pins only pytest-homeassistant-custom-component, which
+      # requires one exact Home Assistant version. Install with that release's own
+      # constraints, so unpinned dependencies (habluetooth and friends) match what it
+      # ships instead of whatever is newest on PyPI.
       - name: Install test requirements
         run: |
           set -euo pipefail
-          ha=$(sed -n 's/^homeassistant==//p' requirements-test.txt)
+          pip install --no-deps -r requirements-test.txt
+          ha=$(python -c "import importlib.metadata as m; print(next(r.split('==')[1] for r in m.requires('pytest-homeassistant-custom-component') if r.startswith('homeassistant==')))")
+          echo "Home Assistant $ha"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/ha-constraints.txt" \
             "https://raw.githubusercontent.com/home-assistant/core/$ha/homeassistant/package_constraints.txt"
           pip install -r requirements-test.txt -c "$RUNNER_TEMP/ha-constraints.txt"
