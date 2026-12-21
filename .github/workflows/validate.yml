@@ -53,5 +53,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: pip install -r requirements-test.txt
+      # Install with the constraints of the pinned Home Assistant release, so its
+      # unpinned dependencies (habluetooth and friends) match what that release ships
+      # instead of whatever is newest on PyPI.
+      - name: Install test requirements
+        run: |
+          set -euo pipefail
+          ha=$(sed -n 's/^homeassistant==//p' requirements-test.txt)
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ha-constraints.txt" \
+            "https://raw.githubusercontent.com/home-assistant/core/$ha/homeassistant/package_constraints.txt"
+          pip install -r requirements-test.txt -c "$RUNNER_TEMP/ha-constraints.txt"
       - run: pytest tests -q
